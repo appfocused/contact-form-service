@@ -1,78 +1,109 @@
-import * as aws from "aws-sdk";
+import {
+  SESClient,
+  SendEmailCommand,
+  type SendEmailCommandInput
+} from '@aws-sdk/client-ses';
 
-const ses = new aws.SES();
-const myEmail = process.env.EMAIL;
-const myDomain = process.env.DOMAIN;
+const ses = new SESClient({});
 
-function generateResponse(code: number, payload: any) {
-  return {
-    statusCode: code,
-    headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "x-requested-with",
-      "Access-Control-Allow-Credentials": true
-    },
-    body: JSON.stringify(payload)
-  };
-}
+const list = (addresses = '') =>
+  addresses
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean);
 
-function generateError(code: number, err: any) {
-  console.log(err);
-  return {
-    statusCode: code,
-    headers: {
-      "Access-Control-Allow-Origin": myDomain,
-      "Access-Control-Allow-Headers": "x-requested-with",
-      "Access-Control-Allow-Credentials": true
-    },
-    body: JSON.stringify(err.message)
-  };
-}
+const reply = (statusCode: number, payload: unknown) => ({
+  statusCode,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload)
+});
 
-interface IEmailParams {
-  email: string;
-  name: string;
-  content: string;
-}
+// People take longer than this to fill in the form
+const MIN_SECONDS = 3;
+const MAX_LENGTH = { name: 200, email: 254, content: 10_000 };
 
-function generateEmailParams(body: string): aws.SES.SendEmailRequest {
-  const { email, name, content } = JSON.parse(body) as IEmailParams;
+class InvalidMessage extends Error {}
 
-  if (!(email && name && content)) {
-    throw new Error(
-      "Missing parameters! Make sure to add parameters 'email', 'name', 'content'."
-    );
+const parse = (body: string | null | undefined) => {
+  let fields: Record<string, unknown>;
+  try {
+    fields = Object(JSON.parse(body ?? ''));
+  } catch {
+    throw new InvalidMessage('The message is not valid JSON.');
   }
-
-  if (!myEmail) {
-    throw new Error("Source email is not configured in environment variables.");
+  const read = (key: keyof typeof MAX_LENGTH) => {
+    const value = fields[key];
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new InvalidMessage(`'${key}' is missing.`);
+    }
+    if (value.length > MAX_LENGTH[key]) {
+      throw new InvalidMessage(`'${key}' is too long.`);
+    }
+    return value.trim();
+  };
+  const message = {
+    name: read('name'),
+    email: read('email'),
+    content: read('content')
+  };
+  if (!/^[^\s@,;<>]+@[^\s@,;<>]+$/.test(message.email)) {
+    throw new InvalidMessage("'email' is not an email address.");
   }
+  return { ...message, suspicion: findSuspicion(fields) };
+};
 
+// Bots often fill in the hidden 'website' field, send at once, or post straight
+// to this address without the fields the form adds.
+const findSuspicion = ({ website, seconds }: Record<string, unknown>) => {
+  if (website) return 'the hidden field was filled in';
+  if (typeof seconds !== 'number') return 'it did not come from the form';
+  if (seconds < MIN_SECONDS) return `it was sent after ${seconds} seconds`;
+};
+
+export const createEmail = (
+  body: string | null | undefined,
+  { EMAIL, RECIPIENTS, DOMAIN }: NodeJS.ProcessEnv
+): SendEmailCommandInput => {
+  const { name, email, content, suspicion } = parse(body);
+  if (!EMAIL) throw new Error('EMAIL is not set.');
+
+  // Suspected spam is still sent, in case it is not spam. It has its own
+  // subject and goes to EMAIL only, so that a mail filter can treat it apart.
+  const recipients = suspicion ? [] : list(RECIPIENTS);
   return {
-    Source: myEmail,
-    Destination: { ToAddresses: [myEmail] },
+    Source: EMAIL,
+    Destination: { ToAddresses: recipients.length ? recipients : [EMAIL] },
     ReplyToAddresses: [email],
     Message: {
+      Subject: {
+        Charset: 'UTF-8',
+        Data: suspicion
+          ? `Possible spam from the ${DOMAIN} website`
+          : `${DOMAIN} contact form`
+      },
       Body: {
         Text: {
-          Charset: "UTF-8",
-          Data: `Message sent from email ${email} by ${name} \nContent: ${content}`
+          Charset: 'UTF-8',
+          Data: [
+            suspicion && `Marked as possible spam because ${suspicion}.\n`,
+            `Message sent from email ${email} by ${name}`,
+            `Content: ${content}`
+          ]
+            .filter(Boolean)
+            .join('\n')
         }
-      },
-      Subject: {
-        Charset: "UTF-8",
-        Data: `${myDomain} contact form`
       }
     }
   };
-}
+};
 
-module.exports.send = async (event: any) => {
+export const send = async (event: { body?: string | null }) => {
   try {
-    const emailParams = generateEmailParams(event.body);
-    const data = await ses.sendEmail(emailParams).promise();
-    return generateResponse(200, data);
-  } catch (err) {
-    return generateError(500, err);
+    await ses.send(new SendEmailCommand(createEmail(event.body, process.env)));
+    return reply(200, { sent: true });
+  } catch (error) {
+    if (error instanceof InvalidMessage) return reply(400, error.message);
+    console.error(error);
+    return reply(500, 'The message could not be sent.');
   }
 };
