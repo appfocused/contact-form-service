@@ -7,7 +7,7 @@
   "license": "ISC",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vitkon/contact-form-service.git"
+    "url": "git+https://github.com/appfocused/contact-form-service.git"
   },
   "engines": {
     "node": ">=24"
