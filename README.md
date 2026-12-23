@@ -1,55 +1,58 @@
-# Contact Form Service
+# Contact form service
 
-Contact form service for [www.appfocused.com](https://www.appfocsued.com)
+Sends the messages from the contact form on
+[www.appfocused.com](https://www.appfocused.com) by email. It is an AWS Lambda
+function behind API Gateway. The website passes `/api/*` on to it.
 
-## Development and deployment notes
+## Working on it
 
-Testing an endpoint:
+You need Node 24 or later.
 
-```
-curl --header "Content-Type: application/json" \
-  --request POST \
-  --data '{"email":"joe@smyth.com","name":"Joe Smyth","content":"Wazzup"}' \
-  https://xxxxxxasdasd.execute-api.us-east-1.amazonaws.com/production/email/send
-```
-
-## custom domain
-
-### step 1
-
-npm install serverless-domain-manager --save-dev
-
-```yml
-custom:
-  settings: ${file(settings.json)}
-  customDomain:
-    domainName: api.appfocused.com
-    certificateName: "www.appfocused.com"
-    basePath: ""
-    stage: ${self:provider.stage}
-    createRoute53Record: true
+```sh
+npm ci
+npm run check   # type check
+npm test
+npm run build   # bundle into dist/
 ```
 
-### step 2
+## Requests
 
-`sls create_domain`
+`POST /api/email/send` with JSON:
 
-### domain mapping
+| Field                      |                                                     |
+| -------------------------- | --------------------------------------------------- |
+| `name`, `email`, `content` | Required text                                       |
+| `website`                  | A hidden field that people leave empty              |
+| `seconds`                  | How long the page was open before the form was sent |
 
-This is how the default mapping works:
-https://xxxxxxasdasd.execute-api.us-east-1.amazonaws.com/dev/myEndpoint
-https://mydomain.com/myEndpoint
+It answers 200 when the email is accepted for sending, 400 when the message is
+not valid and 500 when sending fails.
 
-### gatsby integration
+A message is possible spam when `website` is filled in, or `seconds` is missing
+or under 3. It is still sent, but only to `EMAIL` and with the subject "Possible
+spam from the … website".
 
-### cloudfront allow post
-https://stackoverflow.com/questions/31253694/this-distribution-is-not-configured-to-allow-the-http-request
+## Settings
 
-### References
+These are environment variables of the function in AWS:
 
-- https://dev.to/adnanrahic/building-a-serverless-contact-form-with-aws-lambda-and-aws-ses-4jm0
-- https://www.smashingmagazine.com/2018/05/building-serverless-contact-form-static-website/
-- https://github.com/amplify-education/serverless-domain-manager
-- https://serverless.com/blog/serverless-api-gateway-domain/
-- https://www.gatsbyjs.org/docs/api-proxy/
-- https://blog.shovonhasan.com/deploying-a-typescript-node-aws-lambda-function-with-serverless/
+- `EMAIL`: the address messages are sent from
+- `RECIPIENTS`: who gets them, separated by commas. `EMAIL` if it is empty
+- `DOMAIN`: the website's name, for the subject
+
+The account is in the Amazon SES sandbox, so every recipient must be verified in
+SES (`eu-west-1`). If one is not, nobody gets the message.
+
+## Deployment
+
+```sh
+npm run deploy
+```
+
+This needs AWS credentials. It changes only the function's code, and first saves
+the live code as a numbered version.
+
+The function, its API and its permissions were created in 2018 with the
+Serverless Framework, in the CloudFormation stack
+`contact-form-service-production`. Do not deploy with that framework again: it
+would put the 2018 settings back.
